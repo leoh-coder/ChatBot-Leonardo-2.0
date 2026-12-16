@@ -27,4 +27,4 @@ Thumbs.db
 *.log
 
 # Outros
-*.sqlite
+*.sqlite.pytest_cache/
