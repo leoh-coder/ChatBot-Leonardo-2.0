@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -20,6 +21,9 @@ INDEX_FILE = INDEX_DIR / "index.faiss"
 META_FILE = INDEX_DIR / "meta.pkl"
 DOCS_DIR = Path(_env("RAG_DOCS_DIR", str(DATA_DIR / "docs")))
 DOC_EXTS = {".txt", ".md", ".pdf"}
+EMBEDDING_MODEL = _env("GEMINI_EMBEDDING_MODEL", "gemini-embedding-2")
+CHUNK_SIZE = 1000
+CHUNK_OVERLAP = 150
 
 _INDEX: Optional[faiss.Index] = None
 _META: List[Dict[str, Any]] = []
@@ -37,7 +41,7 @@ def _get_embedder() -> GoogleGenerativeAIEmbeddings:
     if not api_key:
         raise RuntimeError("Defina GEMINI_API_KEY para usar o RAG")
     return GoogleGenerativeAIEmbeddings(
-        model="text-embedding-004",
+        model=EMBEDDING_MODEL,
         google_api_key=api_key,
     )
 
@@ -103,52 +107,88 @@ def carregar_docs(pasta: Optional[str] = None) -> List[Dict[str, str]]:
     return docs
 
 
-def _save_index(index: faiss.Index, meta: List[Dict[str, Any]]) -> None:
+def dividir_em_trechos(texto: str, tamanho: int = CHUNK_SIZE, sobreposicao: int = CHUNK_OVERLAP) -> List[str]:
+    texto = " ".join((texto or "").split())
+    if not texto:
+        return []
+    if len(texto) <= tamanho:
+        return [texto]
+    trechos: List[str] = []
+    inicio = 0
+    while inicio < len(texto):
+        fim = min(inicio + tamanho, len(texto))
+        if fim < len(texto):
+            corte = texto.rfind(" ", inicio + tamanho // 2, fim)
+            if corte != -1:
+                fim = corte
+        trechos.append(texto[inicio:fim].strip())
+        if fim >= len(texto):
+            break
+        inicio = max(fim - sobreposicao, inicio + 1)
+        espaco = texto.find(" ", inicio)
+        if espaco != -1 and espaco < fim:
+            inicio = espaco + 1
+    return trechos
+
+
+def _assinatura(docs: List[Dict[str, str]]) -> str:
+    h = hashlib.sha256()
+    h.update(EMBEDDING_MODEL.encode())
+    h.update(f"{CHUNK_SIZE}:{CHUNK_OVERLAP}".encode())
+    for item in docs:
+        h.update(item["id"].encode())
+        h.update(hashlib.sha256(item["text"].encode()).digest())
+    return h.hexdigest()
+
+
+def _save_index(index: faiss.Index, meta: List[Dict[str, Any]], assinatura: str = "") -> None:
     INDEX_DIR.mkdir(parents=True, exist_ok=True)
     faiss.write_index(index, str(INDEX_FILE))
     with META_FILE.open("wb") as fh:
-        pickle.dump(meta, fh)
+        pickle.dump({"assinatura": assinatura, "trechos": meta}, fh)
 
 
-def _load_index() -> Tuple[Optional[faiss.Index], List[Dict[str, Any]]]:
+def _load_index() -> Tuple[Optional[faiss.Index], List[Dict[str, Any]], str]:
     if not INDEX_FILE.exists() or not META_FILE.exists():
-        return None, []
+        return None, [], ""
     index = faiss.read_index(str(INDEX_FILE))
     with META_FILE.open("rb") as fh:
-        meta = pickle.load(fh)
-    return index, meta
+        salvo = pickle.load(fh)
+    if not isinstance(salvo, dict):
+        return None, [], ""
+    return index, salvo.get("trechos", []), salvo.get("assinatura", "")
 
 
 def build_or_load_index(
     docs: Optional[List[Dict[str, str]]] = None,
 ) -> Tuple[Optional[faiss.Index], List[Dict[str, Any]]]:
     global _INDEX, _META
-    embedder = _get_embedder()
+    docs = [d for d in (docs or []) if d.get("text")]
+
+    index, meta, assinatura_salva = _load_index()
+    if docs and index is not None and assinatura_salva == _assinatura(docs):
+        _INDEX, _META = index, meta
+        print(f"RAG: indice atualizado, {len(meta)} trechos (sem recalcular)")
+        return index, meta
 
     if docs:
-        textos = [item["text"] for item in docs if item.get("text")]
-        if textos:
-            embeddings = embedder.embed_documents(textos)
-            array = np.array(embeddings, dtype="float32")
-            faiss.normalize_L2(array)
-            index = faiss.IndexFlatIP(array.shape[1])
-            index.add(array)
-            meta = [
-                {"title": item["title"], "source": item["id"], "text": item["text"]}
-                for item in docs
-                if item.get("text")
-            ]
-            _save_index(index, meta)
-            _INDEX, _META = index, meta
-            print(f"RAG: index com {len(meta)} docs")
-            return index, meta
+        trechos: List[Dict[str, Any]] = []
+        for item in docs:
+            for texto in dividir_em_trechos(item["text"]):
+                trechos.append({"title": item["title"], "source": item["id"], "text": texto})
+        embedder = _get_embedder()
+        embeddings = embedder.embed_documents([t["text"] for t in trechos])
+        array = np.array(embeddings, dtype="float32")
+        faiss.normalize_L2(array)
+        novo = faiss.IndexFlatIP(array.shape[1])
+        novo.add(array)
+        _save_index(novo, trechos, _assinatura(docs))
+        _INDEX, _META = novo, trechos
+        print(f"RAG: {len(docs)} docs, {len(trechos)} trechos indexados")
+        return novo, trechos
 
-    index, meta = _load_index()
     _INDEX, _META = index, meta
-    if index:
-        print(f"RAG: index com {len(meta)} docs")
-    else:
-        print("RAG: index sem docs")
+    print(f"RAG: indice carregado, {len(meta)} trechos" if index else "RAG: sem docs")
     return index, meta
 
 
@@ -156,14 +196,14 @@ def _ensure_index() -> bool:
     global _INDEX, _META
     if _INDEX is not None:
         return True
-    index, meta = _load_index()
+    index, meta, _ = _load_index()
     if not index:
         return False
     _INDEX, _META = index, meta
     return True
 
 
-def buscar(query: str, k: int = 5) -> List[Dict[str, Any]]:
+def buscar(query: str, k: int = 4) -> List[Dict[str, Any]]:
     if not query or not _ensure_index():
         return []
 
@@ -177,8 +217,7 @@ def buscar(query: str, k: int = 5) -> List[Dict[str, Any]]:
         if idx < 0 or idx >= len(_META):
             continue
         meta = _META[idx]
-        texto = " ".join((meta.get("text") or "").split())
-        trecho = texto[:10000].rsplit(" ", 1)[0] + "..." if len(texto) > 10000 else texto
+        trecho = " ".join((meta.get("text") or "").split())
         resultados.append(
             {
                 "title": meta.get("title", "sem título"),
@@ -189,9 +228,9 @@ def buscar(query: str, k: int = 5) -> List[Dict[str, Any]]:
     return resultados
 
 
-def contexto_curto(query: str, k: int = 5) -> str:
+def contexto_curto(query: str, k: int = 4) -> str:
     resultados = buscar(query, k=k)
     if not resultados:
         return ""
-    partes = [f"{item['title']}: {item['trecho']}" for item in resultados]
-    return " ".join(partes)
+    partes = [f"[{item['title']}] {item['trecho']}" for item in resultados]
+    return "\n\n".join(partes)
