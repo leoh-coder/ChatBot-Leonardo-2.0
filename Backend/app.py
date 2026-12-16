@@ -2,7 +2,7 @@ from __future__ import annotations
 import os
 import re
 from datetime import date, datetime, timedelta
-from typing import Dict, List, Optional, Tuple
+from typing import Annotated, Dict, List, Optional, Tuple
 from dotenv import load_dotenv
 load_dotenv()
 
@@ -10,7 +10,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_google_genai import ChatGoogleGenerativeAI
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session 
 from db import Base, engine, get_db
@@ -76,20 +76,28 @@ llm = ChatGoogleGenerativeAI(
     convert_system_message_to_human=True,
 )
 
+CORS_ORIGINS = [
+    o.strip()
+    for o in os.getenv("CORS_ORIGINS", "http://127.0.0.1:5500,http://localhost:5500").split(",")
+    if o.strip()
+]
+
 app = FastAPI(title="ChatBot-Leonardo")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=CORS_ORIGINS,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 # Schemas 
+Titulo = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+
 class ConversationCreate(BaseModel):
-    title: str = Field(..., min_length=1, max_length=200)
+    title: Titulo
 
 class ConversationUpdate(BaseModel):
-    title: str = Field(..., min_length=1, max_length=200)
+    title: Titulo
 
 class ChatPayload(BaseModel):
     conversation_id: int
@@ -105,7 +113,7 @@ class ChatPayload(BaseModel):
         return self
 
 class TodoCreatePayload(BaseModel):
-    title: str = Field(..., min_length=1)
+    title: Titulo
     description: Optional[str] = None
     due_date: Optional[datetime] = None
     status: Optional[str] = Field(default="aberta", pattern="^(aberta|em_andamento|concluida)$")
@@ -176,15 +184,25 @@ def _record_global_name(conversation_id: int, nome: str) -> None:
     GLOBAL_MEMORY[conversation_id] = {"nome": nome}
 
 def _find_known_name(conversation_id: Optional[int] = None) -> Optional[str]:
-    if conversation_id is not None:
-        nome = GLOBAL_MEMORY.get(conversation_id, {}).get("nome")
+    if conversation_id is None:
+        return None
+    return GLOBAL_MEMORY.get(conversation_id, {}).get("nome")
+
+def _restore_name(db: Session, conversation_id: int) -> None:
+    if _find_known_name(conversation_id):
+        return
+    stmt = (
+        select(Message.text)
+        .where(Message.conversation_id == conversation_id, Message.role == "user")
+        .order_by(Message.id.desc())
+    )
+    for texto in db.scalars(stmt):
+        nome = _extract_name(texto or "")
         if nome:
-            return nome
-    for cid in sorted(GLOBAL_MEMORY.keys(), reverse=True):
-        nome = GLOBAL_MEMORY[cid].get("nome")
-        if nome:
-            return nome
-    return None
+            registro = memory_cache.setdefault(conversation_id, {"recent": [], "nome": None})
+            registro["nome"] = nome
+            _record_global_name(conversation_id, nome)
+            return
 
 def _is_name_question(text: str) -> bool:
     t = (text or "").lower()
@@ -222,13 +240,19 @@ def _remember(conversation_id: int, role: str, texto: str) -> Dict[str, object]:
     return registro
 
 #intenção e datas e outros
+def _tem_palavra(texto: str, palavras) -> bool:
+    return any(re.search(rf"(?<!\w){re.escape(p)}(?!\w)", texto) for p in palavras)
+
+TODO_NOUNS = ("tarefa", "tarefas", "to-do")
+DOC_NOUNS = ("e-book", "ebook", "documento", "texto", "arquivo", "pdf", "trecho", "relatório")
+
 def _detect_intent(text: str) -> str:
     lowered = (text or "").lower()
 
-    if any(word in lowered for word in ["e-book", "ebook", "documento", "texto", "arquivo", "pdf"]):
+    if _tem_palavra(lowered, DOC_NOUNS):
         return "doc"
 
-    if any(word in lowered for word in TODO_KEYWORDS):
+    if _tem_palavra(lowered, TODO_NOUNS) or re.search(r"\bmostr\w*\s+(?:o\s+)?gr[aá]fico\b", lowered):
         return "todo"
 
     return "chat"
@@ -327,7 +351,13 @@ def _extract_title(text: str) -> Optional[str]:
 
     t = re.sub(r"\b(da|do|de|a|o|as|os)\b", " ", t, flags=re.IGNORECASE)
 
-    t = re.sub(r"\bpara\b.*$", "", t, flags=re.IGNORECASE)
+    dias = "|".join(re.escape(k) for k in _WEEKMAP.keys())
+    t = re.sub(
+        rf"\bpara\b\s+(?:hoje|amanhã|depois de amanhã|{dias}|\d|às)\b.*$",
+        "",
+        t,
+        flags=re.IGNORECASE,
+    )
     t = re.sub(r"\bàs\s+\d{1,2}(?::\d{2})?\b", "", t, flags=re.IGNORECASE)
     t = re.sub(r"\b(\d{1,2})(?::(\d{2}))?\s*h\b", "", t, flags=re.IGNORECASE)
     t = re.sub(r"\b\d{1,2}/\d{1,2}(?:/\d{2,4})?\b", "", t, flags=re.IGNORECASE)
@@ -493,10 +523,12 @@ def _handle_todo_chat(text: str, db: Session) -> str:
         if action == "stats":
             stats = todo_tool.stats_por_status(db)
             abertas = stats.get("aberta", 0)
+            andamento = stats.get("em_andamento", 0)
             concluidas = stats.get("concluida", 0)
             return (
                 "Status das suas tarefas:\n"
                 f"- Abertas: {abertas}\n"
+                f"- Em andamento: {andamento}\n"
                 f"- Concluídas: {concluidas}"
             )
 
@@ -550,7 +582,7 @@ def _run_llm(conversation_id: int, question: str, memoria: Dict[str, object], db
         reply = getattr(result, "content", "") or ""
     except Exception:
         raise HTTPException(status_code=503, detail="Falha ao consultar o modelo.")
-        reply = _clean_assistant_text(reply)
+    reply = _clean_assistant_text(reply)
     nome = memoria.get("nome")
     if nome and reply:
         inicio = reply.strip().lower()
@@ -565,7 +597,10 @@ def _run_llm(conversation_id: int, question: str, memoria: Dict[str, object], db
 def on_startup() -> None:
     Base.metadata.create_all(bind=engine)
     docs = rag_text.carregar_docs()
-    rag_text.build_or_load_index(docs)
+    try:
+        rag_text.build_or_load_index(docs)
+    except Exception as exc:
+        print(f"RAG desativado: não foi possível indexar os documentos ({exc})")
     print("API pronta.")
 
 @app.get("/ping")
@@ -638,6 +673,7 @@ def chat_send(payload: ChatPayload, db: Session = Depends(get_db)) -> dict:
     db.commit()
     db.refresh(user_message)
 
+    _restore_name(db, conversation.id)
     memoria = _remember(conversation.id, "user", texto)
     if _is_name_question(texto):
         nome_conhecido = _find_known_name(conversation.id)
