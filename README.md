@@ -1,167 +1,128 @@
-# ChatBot-Leonardo 2.0  
-Chatbot pessoal, agora com **RAG**, **To-Do inteligente**, **múltiplas conversas**, **gráficos no frontend** e **backend completo em FastAPI + PostgreSQL + FAISS**.
+# ChatBot-Leonardo 2.0
 
-Este é o **Projeto 2** da minha jornada em IA Generativa, após o ChatBot-Leonardo original.  
-Aqui evoluí o sistema para algo mais próximo de um assistente real, com memória, tarefas, PDFs e interface própria.
+Segundo projeto da série de chatbots com IA generativa (o primeiro é o ChatBot-Leonardo). Este tem
+várias conversas salvas em banco, uma lista de tarefas que se controla escrevendo em português e
+perguntas sobre um PDF. O backend é FastAPI com PostgreSQL, o chat usa Gemini via LangChain e o
+frontend é HTML e JavaScript puro.
 
----
+## O que faz
 
-## 🚀 Funcionalidades
+- **Chat geral** com o `gemini-2.5-flash`, com memória curta da conversa.
+- **Várias conversas**: criar, renomear, apagar e alternar. O histórico fica no PostgreSQL.
+- **Tarefas pelo chat**: criar, listar, concluir, editar e apagar. Entende datas como "hoje",
+  "amanhã", "terça" e horários como "às 14h". Tarefa concluída não pode mais ser alterada.
+- **Gráfico** do status das tarefas, desenhado no frontend com Canvas.
+- **Perguntas sobre documentos**: os PDFs, TXT e MD de `Backend/data/docs` são divididos em
+  trechos de cerca de 1000 caracteres, indexados com FAISS (embeddings do Gemini) e, a cada
+  pergunta sobre documento, os 4 trechos mais parecidos vão como contexto para o modelo.
 
-### 🧠 1. Chat geral (Gemini + LangChain)  
-Conversa natural, contextual e inteligente usando `gemini-2.5-flash`.
+## Como o chat decide o que fazer
 
-### 📚 2. RAG — Respostas baseadas em PDF  
-- Lê PDFs da pasta `Backend/data/docs`  
-- Gera embeddings com GEMINI `text-embedding-004`  
-- Indexa com **FAISS**  
-- Permite perguntar sobre o conteúdo do PDF
-
-### ✅ 3. To-Do inteligente (via linguagem natural)  
-- Criar tarefa  
-- Listar  
-- Concluir  
-- Excluir  
-- Bloqueia alterações em tarefas concluídas  
-- Reconhece datas naturais (“hoje”, “amanhã”, “terça”, etc.)
-
-### 📊 4. Gráficos automáticos no frontend  
-Quando o usuário escreve:  
-> "mostrar gráfico"  
-o sistema consulta `/todo/stats` e renderiza um gráfico de barras via Canvas no chat.
-
-### 💬 5. Múltiplas conversas  
-Similar ao ChatGPT:  
-- Criar conversas  
-- Renomear  
-- Excluir  
-- Alternar entre elas  
-- Histórico salvo no banco
-
----
-
-## 🛠️ Tecnologias utilizadas
-
-### Backend  
-- **FastAPI**
-- **SQLAlchemy**
-- **PostgreSQL 16**
-- **LangChain**
-- **Gemini API**
-- **FAISS**
-- **PyMuPDF** (para ler PDFs)
-
-### Frontend  
-- HTML + CSS  
-- JavaScript puro  
-- Canvas API (gráficos)
-
-### Infra  
-- Docker  
-
----
-
-# 📂 Estrutura do Projeto
-```
-ChatBot-Leonardo/
-├── docker-compose.yml
-├── README.md
-├── Backend/
-│ ├── app.py
-│ ├── db.py
-│ ├── models.py
-│ ├── requirements.txt
-│ ├── Dockerfile
-│ ├── .env.example
-│ ├── data/
-│ │ ├── docs/
-│ │ │ └── ebook-gestao-do-tempo-e-produtividade.pdf
-│ │ └── .faiss_text/
-│ └── tools/
-│ ├── rag_text.py
-│ ├── todo.py
-│ └── init.py
-└── Frontend/
-  ├── index.html
-  ├── styles.css
-  └── app.js
+A mensagem vai para a lista de tarefas se tiver a palavra "tarefa", "tarefas" ou "to-do" (ou for
+um pedido de gráfico, como "mostrar gráfico"). Vai para o documento se citar "pdf", "e-book",
+"documento", "texto", "arquivo" ou "trecho". O resto vai direto para o modelo. Exemplos:
 
 ```
-
-
-# 🧩 Como rodar (via Docker)
-
-1️⃣ Clone o repositório:
-
+adicione a tarefa ligar para o banco terça às 10h
+liste minhas tarefas
+concluir a tarefa ligar para o banco
+resuma o e-book
 ```
+
+A regra é simples de propósito e erra em alguns casos (por exemplo, uma pergunta qualquer que
+contenha a palavra "texto" vai para o RAG). Ela não usa o modelo para classificar.
+
+## Como rodar com Docker
+
+Precisa de Docker com o plugin Compose (`docker compose`, com espaço) e de uma chave da API do
+Gemini.
+
+```bash
 git clone https://github.com/leoh-coder/ChatBot-Leonardo-2.0.git
 cd ChatBot-Leonardo-2.0
+cp Backend/.env.example Backend/.env     # coloque sua chave em GEMINI_API_KEY
+docker compose up --build
 ```
-2️⃣ Configure o arquivo .env:
-```
+
+Frontend em http://127.0.0.1:5500 e API em http://127.0.0.1:8010/ping. Sem uma chave válida a API
+não sobe.
+
+## Como rodar sem Docker
+
+Use Python 3.11 (é o do Dockerfile; o `faiss-cpu` fixado no `requirements.txt` não tem pacote para
+o 3.13).
+
+```bash
+docker run --name chatbot-postgres -e POSTGRES_USER=leonardo -e POSTGRES_PASSWORD=secret123 \
+  -e POSTGRES_DB=ChatBot_Leonardo -p 5432:5432 -d postgres:16
+
 cd Backend
-cp .env.example .env
-```
-Edite e coloque sua chave:
-```
-GEMINI_API_KEY=SUA_CHAVE_AQUI
-GEMINI_MODEL=gemini-2.5-flash
-DATABASE_URL=postgresql+psycopg2://leonardo:secret123@db:5432/ChatBot_Leonardo
-RAG_DOCS_DIR=./data/docs
-RAG_INDEX_DIR=./data/.faiss_text
-```
-3️⃣ Suba com Docker:
-```
-cd ..
-docker-compose up --build
-```
-4️⃣ Abra no navegador:
-```
-Frontend → http://127.0.0.1:5500
-
-API → http://127.0.0.1:8010/ping
-```
-# 🧩 Como rodar sem Docker
-
-
-1️⃣ Suba um Postgres local:
-```
-docker run --name chatbot-postgres -e POSTGRES_USER=leonardo \
-  -e POSTGRES_PASSWORD=secret123 -e POSTGRES_DB=ChatBot_Leonardo \
-  -p 5432:5432 -d postgres:16
-```
-2️⃣ Configure o .env:
-```
-DATABASE_URL=postgresql+psycopg2://leonardo:secret123@localhost:5432/ChatBot_Leonardo
-```
-3️⃣ Ative o ambiente Python:
-```
-python -m venv .venv
-.venv\Scripts\activate
+cp .env.example .env     # troque o host do DATABASE_URL de "db" para "localhost" e coloque a chave
+python3.11 -m venv .venv
+source .venv/bin/activate          # no Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-```
-4️⃣ Rode o backend:
-```
 uvicorn app:app --reload --port 8010
 ```
-5️⃣ Abra o frontend:
-```
-Frontend/index.html
-```
-Ou:
 
-```
+Em outro terminal, o frontend:
+
+```bash
 cd Frontend
 python -m http.server 5500
 ```
 
+## Testes
 
-## 🧾 Licença
+Os testes usam SQLite e um modelo de mentira, então não precisam de chave nem de Postgres.
 
-## Este projeto é de uso educacional como parte da minha formação em IA Generativa.
+```bash
+cd Backend
+pip install -r requirements-dev.txt
+pytest
+```
 
-### Se quiser usar ou estudar, fique à vontade! 😊
+Cobrem a decisão entre chat, tarefa e documento, o título das tarefas, o nome do usuário por
+conversa, a validação de títulos, as estatísticas e o RAG (divisão em trechos e cache do índice).
+Não há teste com o Gemini de verdade.
 
----
-## Autor: Leonardo Henrique Ramos Ferreira
-## GitHub: https://github.com/leoh-coder
+## Variáveis do `.env`
+
+| Variável | Para que serve |
+|---|---|
+| `GEMINI_API_KEY` | chave da API do Gemini (obrigatória) |
+| `GEMINI_MODEL` | modelo do chat (`gemini-2.5-flash`) |
+| `GEMINI_EMBEDDING_MODEL` | modelo de embeddings (`gemini-embedding-2`) |
+| `DATABASE_URL` | conexão com o PostgreSQL |
+| `RAG_DOCS_DIR`, `RAG_INDEX_DIR` | pasta dos documentos e do índice FAISS |
+| `CORS_ORIGINS` | origens do frontend aceitas pela API, separadas por vírgula |
+
+## Estrutura
+
+```
+docker-compose.yml
+Backend/
+  app.py            rotas, regras do chat e das tarefas
+  db.py, models.py  banco
+  tools/
+    rag_text.py     leitura, divisão em trechos, índice e busca
+    todo.py         regras das tarefas
+  tests/
+  data/docs/        documentos que o RAG lê
+Frontend/           index.html, styles.css, app.js
+```
+
+## Limitações
+
+- Não tem login e a API não tem autenticação. Serve para uso local; não publique como está.
+- A senha do Postgres no `docker-compose.yml` é de desenvolvimento.
+- O nome que o usuário diz ("meu nome é ...") é guardado por conversa, em memória, e recuperado
+  do histórico do banco quando a API reinicia.
+- O RAG foi testado só com um modelo de embeddings de mentira. Ele não foi executado contra a
+  API real do Gemini depois da troca para `gemini-embedding-2`. Se a indexação falhar, a API
+  continua de pé, sem RAG, e avisa no log.
+- O PDF de exemplo em `Backend/data/docs` é um e-book de terceiros usado só como demonstração.
+  Troque por um material seu antes de publicar uma versão.
+
+## Autor
+
+Leonardo Henrique Ramos Ferreira · [GitHub](https://github.com/leoh-coder)
