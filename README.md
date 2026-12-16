@@ -2,7 +2,7 @@
 
 Segundo projeto da série de chatbots com IA generativa (o primeiro é o ChatBot-Leonardo). Este tem
 várias conversas salvas em banco, uma lista de tarefas que se controla escrevendo em português e
-perguntas sobre um PDF. O backend é FastAPI com PostgreSQL, o chat usa Gemini via LangChain e o
+perguntas sobre documentos que você coloca na pasta. O backend é FastAPI com PostgreSQL, o chat usa Gemini via LangChain e o
 frontend é HTML e JavaScript puro.
 
 ## O que faz
@@ -26,7 +26,7 @@ um pedido de gráfico, como "mostrar gráfico"). Vai para o documento se citar "
 adicione a tarefa ligar para o banco terça às 10h
 liste minhas tarefas
 concluir a tarefa ligar para o banco
-resuma o e-book
+resuma o documento
 ```
 
 A regra é simples de propósito e erra em alguns casos (por exemplo, uma pergunta qualquer que
@@ -120,8 +120,9 @@ Frontend/           index.html, styles.css, app.js
 - O RAG foi testado só com um modelo de embeddings de mentira. Ele não foi executado contra a
   API real do Gemini depois da troca para `gemini-embedding-2`. Se a indexação falhar, a API
   continua de pé, sem RAG, e avisa no log.
-- O PDF de exemplo em `Backend/data/docs` é um e-book de terceiros usado só como demonstração.
-  Troque por um material seu antes de publicar uma versão.
+- A pasta `Backend/data/docs` vem vazia. Coloque PDF, TXT ou MD de sua autoria ou de domínio
+  público e reinicie a API; sem documentos o chat e as tarefas funcionam normalmente, só as
+  perguntas sobre documento ficam sem contexto.
 
 ## Autor
 
