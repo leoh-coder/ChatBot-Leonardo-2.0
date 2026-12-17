@@ -44,8 +44,8 @@ cp Backend/.env.example Backend/.env     # coloque sua chave em GEMINI_API_KEY
 docker compose up --build
 ```
 
-Frontend em http://127.0.0.1:5500 e API em http://127.0.0.1:8010/ping. Sem uma chave válida a API
-não sobe.
+Frontend em http://127.0.0.1:5500 e API em http://127.0.0.1:8010/ping. Com a chave de exemplo
+(`SUA_CHAVE_AQUI`) a API sobe, mas as respostas do chat falham e o RAG fica desligado; veja o log.
 
 ## Como rodar sem Docker
 

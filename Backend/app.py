@@ -52,7 +52,7 @@ TODO_FINISH_WORDS = (
     "encerrar", "encerre", "terminar", "termina",
     "fechar", "feche", "marcar como concluida", "marcar como concluído",
 )
-TODO_DELETE_WORDS = ("excluir", "apagar", "remover", "deletar", "delete")
+TODO_DELETE_WORDS = ("excluir", "exclua", "apagar", "apague", "remover", "remova", "deletar", "delete")
 TODO_LIST_WORDS = ("listar", "liste", "mostrar", "mostre", "quais", "minhas tarefas", "tarefas")
 TODO_GRAPH_WORDS = ("grafico", "gráfico", "status das tarefas")
 
@@ -349,8 +349,6 @@ def _extract_title(text: str) -> Optional[str]:
     t = re.sub(r"\bto-?do\b", "", t, flags=re.IGNORECASE)
     t = re.sub(r"\blista\b", "", t, flags=re.IGNORECASE)
 
-    t = re.sub(r"\b(da|do|de|a|o|as|os)\b", " ", t, flags=re.IGNORECASE)
-
     dias = "|".join(re.escape(k) for k in _WEEKMAP.keys())
     t = re.sub(
         rf"\bpara\b\s+(?:hoje|amanhã|depois de amanhã|{dias}|\d|às)\b.*$",
@@ -358,7 +356,7 @@ def _extract_title(text: str) -> Optional[str]:
         t,
         flags=re.IGNORECASE,
     )
-    t = re.sub(r"\bàs\s+\d{1,2}(?::\d{2})?\b", "", t, flags=re.IGNORECASE)
+    t = re.sub(r"\bàs\s+\d{1,2}(?::\d{2})?\s*h?(?!\w)", "", t, flags=re.IGNORECASE)
     t = re.sub(r"\b(\d{1,2})(?::(\d{2}))?\s*h\b", "", t, flags=re.IGNORECASE)
     t = re.sub(r"\b\d{1,2}/\d{1,2}(?:/\d{2,4})?\b", "", t, flags=re.IGNORECASE)
     for k in _WEEKMAP.keys():
@@ -368,6 +366,14 @@ def _extract_title(text: str) -> Optional[str]:
     t = re.sub(r"\s+", " ", t).strip()
     t = re.sub(r"^[\s:;\-–—]+", "", t).strip()
     t = re.sub(r"[\s:;\-–—]+$", "", t).strip()
+
+    palavras = t.split()
+    ligacao = {"a", "o", "as", "os", "da", "do", "de", "às", "para", "em", "no", "na", "dia", "um", "uma"}
+    while palavras and palavras[0].lower() in ligacao:
+        palavras.pop(0)
+    while palavras and palavras[-1].lower() in ligacao:
+        palavras.pop()
+    t = " ".join(palavras)
 
     t = _normalize_title(t)
     return t[:80] if t else None
@@ -596,6 +602,8 @@ def _run_llm(conversation_id: int, question: str, memoria: Dict[str, object], db
 @app.on_event("startup")
 def on_startup() -> None:
     Base.metadata.create_all(bind=engine)
+    if not os.getenv("GEMINI_API_KEY") or os.getenv("GEMINI_API_KEY") == "SUA_CHAVE_AQUI":
+        print("Aviso: GEMINI_API_KEY não configurada; o chat e o RAG não vão funcionar.")
     docs = rag_text.carregar_docs()
     try:
         rag_text.build_or_load_index(docs)
