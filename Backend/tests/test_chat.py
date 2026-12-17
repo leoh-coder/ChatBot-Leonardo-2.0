@@ -24,7 +24,12 @@ def test_intencao_tarefa_e_documento():
 
 def test_titulo_mantem_texto_depois_de_para():
     titulo = app_module._extract_title("adicione a tarefa ligar para o banco terça")
-    assert titulo == "ligar para banco"
+    assert titulo == "ligar para o banco"
+
+
+def test_titulo_sem_sobras_de_data_e_hora():
+    titulo = app_module._extract_title("adicione a tarefa ligar para o banco terça às 10h")
+    assert titulo == "ligar para o banco"
 
 
 def test_titulo_corta_prazo_depois_de_para():
